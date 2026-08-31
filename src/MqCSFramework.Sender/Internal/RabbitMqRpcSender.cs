@@ -8,22 +8,31 @@ namespace MqCSFramework.Sender.Internal;
 /// <summary>
 /// RPC (request-reply) sender implementation.
 /// Delegates reply correlation entirely to RpcRequestResponseHandler.
-/// Reply queue format: {routingKey}.reply.{GUID}
+/// Features: deterministic TimeProvider and IIdGenerator.
 /// </summary>
 internal sealed class RabbitMqRpcSender : IRpcSender, IAsyncDisposable
 {
     private readonly RabbitMqConnection _connection;
     private readonly RpcSenderOptions _options;
     private readonly ILogger<RabbitMqRpcSender> _logger;
+    private readonly IIdGenerator _idGenerator;
+    private readonly TimeProvider _timeProvider;
     private readonly RpcRequestResponseHandler _replyConsumer;
 
-    public RabbitMqRpcSender(RabbitMqConnection connection, RpcSenderOptions options, ILogger<RabbitMqRpcSender> logger)
+    public RabbitMqRpcSender(
+        RabbitMqConnection connection,
+        RpcSenderOptions options,
+        ILogger<RabbitMqRpcSender> logger,
+        IIdGenerator? idGenerator = null,
+        TimeProvider? timeProvider = null)
     {
         _connection = connection;
         _options = options;
         _logger = logger;
+        _idGenerator = idGenerator ?? SystemIdGenerator.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
 
-        var replyQueueName = $"{options.RoutingKey}.reply.{Guid.NewGuid():N}";
+        var replyQueueName = $"{options.RoutingKey}.reply.{_idGenerator.NewId()}";
         _replyConsumer = new RpcRequestResponseHandler(connection, replyQueueName, logger);
     }
 
@@ -36,7 +45,7 @@ internal sealed class RabbitMqRpcSender : IRpcSender, IAsyncDisposable
         where TRequest : class
         where TResponse : class
     {
-        var messageId = Guid.NewGuid().ToString("N");
+        var messageId = _idGenerator.NewId();
         var routingKey = options?.RoutingKey ?? _options.RoutingKey;
         var timeout = options?.Timeout ?? _options.Timeout;
 
@@ -51,18 +60,21 @@ internal sealed class RabbitMqRpcSender : IRpcSender, IAsyncDisposable
                 $"Failed to serialize RPC request of type '{typeof(TRequest).FullName}'.", messageId, ex);
         }
 
+        var deadline = _timeProvider.GetUtcNow() + timeout;
+
         var props = new BasicProperties
         {
             MessageId = messageId,
             CorrelationId = correlationId,
             ReplyTo = _replyConsumer.ReplyQueueName,
-            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            Timestamp = new AmqpTimestamp(_timeProvider.GetUtcNow().ToUnixTimeSeconds()),
             ContentType = "application/json",
+            DeliveryMode = DeliveryModes.Persistent,
             Headers = new Dictionary<string, object?>
             {
                 [MqHeaders.ProcessorType] = typeof(TProcessor).AssemblyQualifiedName,
                 [MqHeaders.Pattern] = MqHeaders.PatternRpc,
-                [MqHeaders.CancellationDeadline] = (DateTimeOffset.UtcNow + timeout).Ticks.ToString()
+                [MqHeaders.CancellationDeadline] = deadline.Ticks.ToString()
             }
         };
 
@@ -108,4 +120,3 @@ internal sealed class RabbitMqRpcSender : IRpcSender, IAsyncDisposable
         await _connection.DisposeAsync();
     }
 }
-

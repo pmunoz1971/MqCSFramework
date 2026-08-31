@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -37,9 +38,11 @@ internal sealed class ConsumerHostedService : BackgroundService
 
         _logger.LogInformation("Starting {Count} consumer(s)", _registrations.Count);
 
+        var timeProvider = _serviceProvider.GetService<TimeProvider>();
+
         foreach (var reg in _registrations)
         {
-            var consumer = new MqConsumer(reg.Options, _serviceProvider, _loggerFactory.CreateLogger<MqConsumer>());
+            var consumer = new MqConsumer(reg.Options, _serviceProvider, _loggerFactory.CreateLogger<MqConsumer>(), timeProvider);
             _consumers.Add(consumer);
 
             await consumer.StartAsync(stoppingToken);

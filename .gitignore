@@ -48,3 +48,8 @@ Thumbs.db
 
 ## Local config (credentials)
 appsettings.local.json
+
+## Internal Governance / Verification
+.evidence/
+AGENTS.md
+VERIFICATION.md

@@ -11,7 +11,9 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.Configuration.AddJsonFile("appsettings.local.json", optional: true, reloadOnChange: false);
 builder.Services.AddSerilog(config => config.ReadFrom.Configuration(builder.Configuration));
-builder.Services.AddMqSendersFromConfiguration(builder.Configuration);
+
+// Configure MqCSFramework senders from appsettings.json using the unified one-line API
+builder.Services.AddMqCSFramework(builder.Configuration);
 
 var app = builder.Build();
 var logger = app.Services.GetRequiredService<ILogger<Program>>();

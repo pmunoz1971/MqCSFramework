@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using MqCSFramework;
 using MqCSFramework.Sender;
@@ -56,5 +57,44 @@ public class DiRegistrationTests
         var registrations = provider.GetServices<Consumer.Internal.ConsumerRegistration>();
 
         Assert.Single(registrations);
+    }
+
+    [Fact]
+    public void AddMqCSFramework_FromConfiguration_RegistersSendersAndConsumers()
+    {
+        var inMemoryConfig = new Dictionary<string, string?>
+        {
+            ["MqCSFramework:Senders:orders:Connection:HostName"] = "localhost",
+            ["MqCSFramework:Senders:orders:RoutingKey"] = "orders-queue",
+            ["MqCSFramework:Consumers:orders:Connection:HostName"] = "localhost",
+            ["MqCSFramework:Consumers:orders:QueueName"] = "orders-queue"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(inMemoryConfig)
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMqCSFramework(configuration);
+
+        var provider = services.BuildServiceProvider();
+
+        var sender = provider.GetKeyedService<IStandardSender>("orders");
+        var consumerRegs = provider.GetServices<Consumer.Internal.ConsumerRegistration>();
+
+        Assert.NotNull(sender);
+        Assert.Single(consumerRegs);
+    }
+
+    [Fact]
+    public void Architecture_ContractsAssembly_DoesNotDependOnSenderOrConsumer()
+    {
+        var contractsAssembly = typeof(IMessageProcessor).Assembly;
+        var referencedAssemblies = contractsAssembly.GetReferencedAssemblies().Select(a => a.Name).ToList();
+
+        // Contracts must stay pure and not reference transport implementations
+        Assert.DoesNotContain("MqCSFramework.Sender", referencedAssemblies);
+        Assert.DoesNotContain("MqCSFramework.Consumer", referencedAssemblies);
     }
 }

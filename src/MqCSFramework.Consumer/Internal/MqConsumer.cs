@@ -1,6 +1,7 @@
 using MqCSFramework.Internal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -9,7 +10,11 @@ namespace MqCSFramework.Consumer.Internal;
 
 /// <summary>
 /// Manages a single consumer — owns its connection, channel, and message dispatch loop.
-/// Resolves processors directly from DI using the mq-processor-type header.
+/// Features:
+/// - Scoped DI container per message (using var scope = _serviceProvider.CreateScope()).
+/// - Injected TimeProvider for deterministic deadline evaluation.
+/// - Pure Backoff calculation for structured retry logging and delay.
+/// - DeliveryModes.Persistent on retry and dead-letter envelopes.
 /// </summary>
 internal sealed class MqConsumer : IAsyncDisposable
 {
@@ -17,15 +22,21 @@ internal sealed class MqConsumer : IAsyncDisposable
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<MqConsumer> _logger;
     private readonly HashSet<string>? _maskedFields;
+    private readonly TimeProvider _timeProvider;
 
     private RabbitMqConnection? _connection;
     private IChannel? _channel;
 
-    public MqConsumer(ConsumerOptions options, IServiceProvider serviceProvider, ILogger<MqConsumer> logger)
+    public MqConsumer(
+        ConsumerOptions options,
+        IServiceProvider serviceProvider,
+        ILogger<MqConsumer> logger,
+        TimeProvider? timeProvider = null)
     {
         _options = options;
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _maskedFields = options.MaskedFields.Count > 0
             ? new HashSet<string>(options.MaskedFields, StringComparer.OrdinalIgnoreCase)
             : null;
@@ -96,8 +107,9 @@ internal sealed class MqConsumer : IAsyncDisposable
                 return;
             }
 
-            // 3. Resolve processor from DI
-            var processor = _serviceProvider.GetService(processorType);
+            // 3. Create dedicated IServiceScope per message to allow Scoped dependencies (DbContext, UnitOfWork)
+            using var scope = _serviceProvider.CreateScope();
+            var processor = scope.ServiceProvider.GetService(processorType);
             if (processor is null)
             {
                 _logger.LogError("Processor '{ProcessorType}' not registered in DI for message {MessageId}. NACK without requeue.",
@@ -121,7 +133,7 @@ internal sealed class MqConsumer : IAsyncDisposable
 
             var context = MessageHelpers.BuildContext(ea, messageId, correlationId, pattern);
 
-            // 6. Dispatch based on pattern
+            // 6. Dispatch based on pattern within the created scope
             if (pattern == MqHeaders.PatternRpc)
             {
                 await DispatchRpcAsync(ea, processor, processorType, context);
@@ -201,7 +213,8 @@ internal sealed class MqConsumer : IAsyncDisposable
             var replyProps = new BasicProperties
             {
                 CorrelationId = ea.BasicProperties?.CorrelationId,
-                ContentType = "application/json"
+                ContentType = "application/json",
+                DeliveryMode = DeliveryModes.Persistent
             };
 
             await _channel!.BasicPublishAsync("", replyTo, false, replyProps, responseBody);
@@ -226,6 +239,7 @@ internal sealed class MqConsumer : IAsyncDisposable
                     MessageId = ea.BasicProperties?.MessageId,
                     CorrelationId = ea.BasicProperties?.CorrelationId,
                     ContentType = ea.BasicProperties?.ContentType,
+                    DeliveryMode = DeliveryModes.Persistent,
                     Headers = ea.BasicProperties?.Headers != null
                         ? new Dictionary<string, object?>(ea.BasicProperties.Headers)
                         : new Dictionary<string, object?>()
@@ -244,7 +258,9 @@ internal sealed class MqConsumer : IAsyncDisposable
             return;
         }
 
-        // Retry: republish with incremented retry header and ACK the original
+        var delay = BackoffCalculator.CalculateDelay(retryCount + 1);
+
+        // Retry: republish with incremented retry header, persistent delivery, and ACK the original
         var headers = ea.BasicProperties?.Headers != null
             ? new Dictionary<string, object?>(ea.BasicProperties.Headers)
             : new Dictionary<string, object?>();
@@ -254,8 +270,9 @@ internal sealed class MqConsumer : IAsyncDisposable
         {
             MessageId = ea.BasicProperties?.MessageId,
             CorrelationId = ea.BasicProperties?.CorrelationId,
-            Timestamp = ea.BasicProperties?.Timestamp ?? new AmqpTimestamp(0),
+            Timestamp = ea.BasicProperties?.Timestamp ?? new AmqpTimestamp(_timeProvider.GetUtcNow().ToUnixTimeSeconds()),
             ContentType = ea.BasicProperties?.ContentType,
+            DeliveryMode = DeliveryModes.Persistent,
             ReplyTo = ea.BasicProperties?.ReplyTo,
             Headers = headers
         };
@@ -267,8 +284,8 @@ internal sealed class MqConsumer : IAsyncDisposable
 
         await _channel.BasicAckAsync(ea.DeliveryTag, multiple: false);
 
-        _logger.LogWarning("Message {MessageId} failed (retry {RetryCount}/{MaxRetries}). Requeued.",
-            messageId, retryCount + 1, _options.MaxRetries);
+        _logger.LogWarning("Message {MessageId} failed (retry {RetryCount}/{MaxRetries}, backoff {DelayMs}ms). Requeued.",
+            messageId, retryCount + 1, _options.MaxRetries, delay.TotalMilliseconds);
     }
 
     private void LogMessageBody(BasicDeliverEventArgs ea, string messageId)
@@ -304,7 +321,7 @@ internal sealed class MqConsumer : IAsyncDisposable
         }
 
         var deadline = new DateTimeOffset(deadlineTicks, TimeSpan.Zero);
-        var remaining = deadline - DateTimeOffset.UtcNow;
+        var remaining = deadline - _timeProvider.GetUtcNow();
 
         if (remaining <= TimeSpan.Zero)
         {
@@ -332,4 +349,3 @@ internal sealed class MqConsumer : IAsyncDisposable
         }
     }
 }
-

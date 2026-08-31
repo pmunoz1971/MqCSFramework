@@ -8,18 +8,28 @@ namespace MqCSFramework.Sender.Internal;
 /// <summary>
 /// Standard (fire-and-forget) sender implementation using RabbitMQ.
 /// Each instance owns its own connection.
+/// Features: persistent delivery mode, injected TimeProvider and IIdGenerator.
 /// </summary>
 internal sealed class RabbitMqStandardSender : IStandardSender
 {
     private readonly RabbitMqConnection _connection;
     private readonly StandardSenderOptions _options;
     private readonly ILogger<RabbitMqStandardSender> _logger;
+    private readonly IIdGenerator _idGenerator;
+    private readonly TimeProvider _timeProvider;
 
-    public RabbitMqStandardSender(RabbitMqConnection connection, StandardSenderOptions options, ILogger<RabbitMqStandardSender> logger)
+    public RabbitMqStandardSender(
+        RabbitMqConnection connection,
+        StandardSenderOptions options,
+        ILogger<RabbitMqStandardSender> logger,
+        IIdGenerator? idGenerator = null,
+        TimeProvider? timeProvider = null)
     {
         _connection = connection;
         _options = options;
         _logger = logger;
+        _idGenerator = idGenerator ?? SystemIdGenerator.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<string> SendAsync<TProcessor, TMessage>(
@@ -30,7 +40,7 @@ internal sealed class RabbitMqStandardSender : IStandardSender
         where TProcessor : IMessageProcessor<TMessage>
         where TMessage : class
     {
-        var messageId = Guid.NewGuid().ToString("N");
+        var messageId = _idGenerator.NewId();
         var routingKey = options?.RoutingKey ?? _options.RoutingKey;
 
         byte[] body;
@@ -48,8 +58,9 @@ internal sealed class RabbitMqStandardSender : IStandardSender
         {
             MessageId = messageId,
             CorrelationId = correlationId,
-            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+            Timestamp = new AmqpTimestamp(_timeProvider.GetUtcNow().ToUnixTimeSeconds()),
             ContentType = "application/json",
+            DeliveryMode = DeliveryModes.Persistent,
             Headers = new Dictionary<string, object?>
             {
                 [MqHeaders.ProcessorType] = typeof(TProcessor).AssemblyQualifiedName,
@@ -84,4 +95,3 @@ internal sealed class RabbitMqStandardSender : IStandardSender
         return messageId;
     }
 }
-

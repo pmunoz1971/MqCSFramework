@@ -1,13 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace MqCSFramework.Consumer.Internal;
+namespace MqCSFramework;
 
 /// <summary>
-/// Masks sensitive field values in JSON strings for logging purposes.
+/// Masks sensitive field values in JSON strings for logging and auditing purposes.
 /// Replaces values of matching fields with "***MASKED***" (case-insensitive match).
+/// Pure function over JSON strings.
 /// </summary>
-internal static class LogMaskingHelper
+public static class LogMaskingHelper
 {
     private const string MaskValue = "***MASKED***";
 
@@ -15,14 +16,9 @@ internal static class LogMaskingHelper
     /// Returns a copy of the JSON string with masked field values.
     /// Returns the original string unchanged if maskedFields is null/empty or json is invalid.
     /// </summary>
-    public static string Mask(string? json, HashSet<string>? maskedFields)
+    public static string Mask(string? json, IReadOnlySet<string>? maskedFields)
     {
-        if (maskedFields is null || maskedFields.Count == 0)
-        {
-            return json ?? string.Empty;
-        }
-
-        if (string.IsNullOrWhiteSpace(json))
+        if (maskedFields is null || maskedFields.Count == 0 || string.IsNullOrWhiteSpace(json))
         {
             return json ?? string.Empty;
         }
@@ -46,10 +42,6 @@ internal static class LogMaskingHelper
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 
-    /// <summary>
-    /// Creates a case-insensitive HashSet from field names for efficient lookup.
-    /// Returns null if the input is null or empty.
-    /// </summary>
     public static HashSet<string>? BuildFieldSet(IReadOnlyList<string>? fieldNames)
     {
         if (fieldNames is null || fieldNames.Count == 0)
@@ -60,7 +52,7 @@ internal static class LogMaskingHelper
         return new HashSet<string>(fieldNames, StringComparer.OrdinalIgnoreCase);
     }
 
-    private static void MaskNode(JsonNode node, HashSet<string> maskedFields)
+    private static void MaskNode(JsonNode node, IReadOnlySet<string> maskedFields)
     {
         switch (node)
         {
@@ -79,7 +71,7 @@ internal static class LogMaskingHelper
         }
     }
 
-    private static void MaskObject(JsonObject obj, HashSet<string> maskedFields)
+    private static void MaskObject(JsonObject obj, IReadOnlySet<string> maskedFields)
     {
         var propertyNames = obj.Select(p => p.Key).ToList();
 

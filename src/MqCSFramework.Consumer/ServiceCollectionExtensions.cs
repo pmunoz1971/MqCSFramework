@@ -52,4 +52,15 @@ public static class ServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>
+    /// Unified one-line setup for consumers matching README specification.
+    /// </summary>
+    public static IServiceCollection AddMqCSFramework(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        string sectionName = "MqCSFramework")
+    {
+        return services.AddMqConsumersFromConfiguration(configuration, sectionName);
+    }
 }

@@ -29,7 +29,9 @@ public static class ServiceCollectionExtensions
         {
             var logger = sp.GetRequiredService<ILogger<RabbitMqStandardSender>>();
             var connection = new RabbitMqConnection(options.Connection, logger);
-            return new RabbitMqStandardSender(connection, options, logger);
+            var idGenerator = sp.GetService<IIdGenerator>();
+            var timeProvider = sp.GetService<TimeProvider>();
+            return new RabbitMqStandardSender(connection, options, logger, idGenerator, timeProvider);
         });
 
         return services;
@@ -53,7 +55,9 @@ public static class ServiceCollectionExtensions
         {
             var logger = sp.GetRequiredService<ILogger<RabbitMqRpcSender>>();
             var connection = new RabbitMqConnection(options.Connection, logger);
-            return new RabbitMqRpcSender(connection, options, logger);
+            var idGenerator = sp.GetService<IIdGenerator>();
+            var timeProvider = sp.GetService<TimeProvider>();
+            return new RabbitMqRpcSender(connection, options, logger, idGenerator, timeProvider);
         });
 
         return services;
@@ -81,5 +85,16 @@ public static class ServiceCollectionExtensions
         }
 
         return services;
+    }
+
+    /// <summary>
+    /// Unified one-line setup for senders matching README specification.
+    /// </summary>
+    public static IServiceCollection AddMqCSFramework(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        string sectionName = "MqCSFramework")
+    {
+        return services.AddMqSendersFromConfiguration(configuration, sectionName);
     }
 }
